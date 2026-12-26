@@ -61,6 +61,9 @@ Permite realizar búsquedas sobre el listado de vías de circulación.
 Realiza la consulta GET al endpoint /calles de georef-ar-api.
 Si existe GEOREFAR_TOKEN en el Renviron lo usará para hacer la consulta.
 }
+\details{
+Los parámetros con valor \code{NA} son omitidos de la consulta enviando una advertencia al usuario.
+}
 \examples{
 \dontrun{
 get_calles(nombre = "Corrientes", provincia = "CIUDAD AUTONOMA DE BUENOS AIRES", max = 10)

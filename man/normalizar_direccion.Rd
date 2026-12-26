@@ -49,6 +49,9 @@ Permite normalizar una dirección utilizando el listado de vías de circulación
 Realiza la consulta GET al endpoint /direcciones de georef-ar-api.
 Si existe GEOREFAR_TOKEN en el Renviron lo usará para hacer la consulta.
 }
+\details{
+Los parámetros con valor \code{NA} son omitidos de la consulta enviando una advertencia al usuario.
+}
 \examples{
 \dontrun{
 normalizar_direccion(direccion = "Corrientes 1200, Rosario")

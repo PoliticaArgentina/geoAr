@@ -49,6 +49,9 @@ Permite realizar búsquedas sobre el listado de municipios.
 Realiza la consulta GET al endpoint /municipios de georef-ar-api.
 Si existe GEOREFAR_TOKEN en el Renviron lo usará para hacer la consulta.
 }
+\details{
+Los parámetros con valor \code{NA} son omitidos de la consulta enviando una advertencia al usuario.
+}
 \examples{
 \dontrun{
 get_municipios(provincia = "cordoba", max = 10)
