@@ -18,6 +18,9 @@ Un Data Frame (tibble) con los resultados combinados de todas las consultas.
 Permite realizar múltiples búsquedas sobre el listado de departamentos en una sola llamada POST.
 Realiza la consulta POST al endpoint /departamentos de georef-ar-api.
 }
+\details{
+Los parámetros con valor \code{NA} en las consultas se envían como \code{NULL} a la API emitiendo una advertencia al usuario.
+}
 \examples{
 \dontrun{
 consultas_deptos <- list(

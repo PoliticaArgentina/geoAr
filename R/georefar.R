@@ -136,7 +136,7 @@ prepare_post_batch_request <- function(endpoint, single_batch_queries_list) {
 
   req <- httr2::request(url) |>
     httr2::req_method("POST") |>
-    httr2::req_body_json(data = body_data, auto_unbox = TRUE) |>
+    httr2::req_body_json(data = body_data, auto_unbox = TRUE, na = "null") |>
     # httr2::req_error will convert responses with status != 200 to an R error,
     # which req_perform_parallel(on_error="return") will then return as that error object.
     # The httr2_error_handler provides a formatted message for such errors.
@@ -219,14 +219,61 @@ process_single_post_response <- function(response_obj, endpoint, num_queries_in_
   return(processed_results)
 }
 
+is_scalar_na <- function(x) {
+  !is.list(x) && length(x) == 1L && is.na(x)
+}
+
+contains_na <- function(x) {
+  if (is.null(x)) {
+    return(FALSE)
+  }
+  if (is.list(x)) {
+    return(any(vapply(x, contains_na, logical(1))))
+  }
+  any(is.na(x))
+}
+
+# Internal helper to warn when POST queries contain NA values
+warn_na_in_queries <- function(queries_list, endpoint) {
+  na_params <- unique(unlist(lapply(queries_list, function(query) {
+    if (!is.list(query) || length(query) == 0) {
+      return(character(0))
+    }
+    has_na <- vapply(query, contains_na, logical(1))
+    param_names <- names(query)
+    if (is.null(param_names)) {
+      return(character(0))
+    }
+    matched <- param_names[has_na]
+    matched[nzchar(matched)]
+  })))
+
+  if (length(na_params) > 0) {
+    warning(paste0("Las consultas POST para '", endpoint,
+                   "' contienen NAs en los siguientes par\u00e1metros (los valores NA se enviar\u00e1n como null): ",
+                   paste(na_params, collapse = ", ")),
+            call. = FALSE)
+  }
+}
+
 get_endpoint <- function(endpoint, args) {
 
   args_clean <- purrr::discard(args, is.null)
 
-  if (!assertthat::noNA(args_clean)) {
-    stop(c('GET no admite NAs. Los par\u00e1metros siguientes tienen NAs:', sapply(names(args_clean[is.na(args_clean)]),
-                                                                              function(x) paste0(" ", x),
-                                                                              USE.NAMES = F)))
+  scalar_na <- vapply(args_clean, is_scalar_na, logical(1))
+  if (any(scalar_na)) {
+    na_params <- names(args_clean)[scalar_na]
+    warning(paste0("Los par\u00e1metros siguientes tienen NAs y ser\u00e1n omitidos: ",
+                   paste(na_params, collapse = ", ")),
+            call. = FALSE)
+    args_clean <- args_clean[!scalar_na]
+  }
+
+  non_scalar_na <- vapply(args_clean, contains_na, logical(1))
+  if (any(non_scalar_na)) {
+    stop(paste0("Los par\u00e1metros no escalares siguientes contienen NAs: ",
+                paste(names(args_clean)[non_scalar_na], collapse = ", ")),
+         call. = FALSE)
   }
 
   token <- Sys.getenv("GEOREFAR_TOKEN")
@@ -286,6 +333,7 @@ get_endpoint <- function(endpoint, args) {
 #' @param inicio integer Cantidad de resultados a omitir desde el principio. La suma de 'max' e 'inicio' no debe superar 10000.
 #' @param exacto boolean Cuando está presente, se activa el modo de búsqueda por texto exacto. Sólo tiene efecto cuando se usan campos de búsqueda por texto (por ejemplo, nombre).
 #'
+#' @details Los parámetros con valor \code{NA} son omitidos de la consulta enviando una advertencia al usuario.
 #' @export
 #' @rdname get_calles
 #'
@@ -298,8 +346,15 @@ get_endpoint <- function(endpoint, args) {
 
 get_calles <- function(nombre = NULL, id = NULL, tipo = NULL, provincia = NULL, departamento = NULL, municipio = NULL, localidad_censal = NULL, categoria = NULL, interseccion = NULL, orden = NULL, max = NULL, inicio = NULL, aplanar = TRUE, campos = NULL, exacto = NULL){
 
-  assertthat::assert_that(max <= 5000 || is.null(max), msg = "par\u00e1metro 'max' debe ser menor a 5000 o NULL")
-  assertthat::assert_that(max + inicio <= 10000 || is.null(max) || is.null(inicio), msg = "los par\u00e1metros 'max' e 'inicio' deben sumar 10.000 o menos")
+  assertthat::assert_that(
+    is.null(max) || is_scalar_na(max) || (is.numeric(max) && length(max) == 1L && !is.na(max) && max <= 5000),
+    msg = "par\u00e1metro 'max' debe ser menor a 5000 o NULL"
+  )
+  assertthat::assert_that(
+    is.null(max) || is_scalar_na(max) || is.null(inicio) || is_scalar_na(inicio) ||
+      (is.numeric(max) && length(max) == 1L && !is.na(max) && is.numeric(inicio) && length(inicio) == 1L && !is.na(inicio) && max + inicio <= 10000),
+    msg = "los par\u00e1metros 'max' e 'inicio' deben sumar 10.000 o menos"
+  )
 
   args <- list(nombre = nombre, id = id, tipo = tipo, provincia = provincia, departamento = departamento, municipio = municipio, localidad_censal = localidad_censal, categoria = categoria, interseccion = interseccion, orden = orden, inicio = inicio, aplanar = aplanar, campos = campos, exacto = exacto, max = max)
 
@@ -318,6 +373,7 @@ get_calles <- function(nombre = NULL, id = NULL, tipo = NULL, provincia = NULL, 
 #' @param queries_list Lista de listas. Cada lista interna debe contener los parámetros
 #'        para una consulta de calle individual.
 #'        Parámetros válidos por consulta: nombre, id, tipo, provincia, departamento, municipio, localidad_censal, categoria, max, inicio, aplanar, campos, exacto.
+#' @details Los parámetros con valor \code{NA} en las consultas se envían como \code{NULL} a la API emitiendo una advertencia al usuario.
 #' @return Un Data Frame (tibble) con los resultados combinados de todas las consultas.
 #' @export
 #' @rdname post_calles_bulk
@@ -356,19 +412,24 @@ post_calles_bulk <- function(queries_list) {
     }
     current_max <- query$max
     current_inicio <- query$inicio
-    if (!is.null(current_max) && (!is.numeric(current_max) || current_max < 0 || current_max > 5000)) {
+    if (!is.null(current_max) && !is_scalar_na(current_max) &&
+        (!is.numeric(current_max) || length(current_max) != 1L || is.na(current_max) || current_max < 0 || current_max > 5000)) {
       stop(paste0("En la consulta ", i, ", el par\u00e1metro 'max' debe ser un n\u00famero entre 0 y 5000."))
     }
-    if (!is.null(current_inicio) && (!is.numeric(current_inicio) || current_inicio < 0)) {
+    if (!is.null(current_inicio) && !is_scalar_na(current_inicio) &&
+        (!is.numeric(current_inicio) || length(current_inicio) != 1L || is.na(current_inicio) || current_inicio < 0)) {
         stop(paste0("En la consulta ", i, ", el par\u00e1metro 'inicio' debe ser un n\u00famero positivo."))
     }
-    if (!is.null(current_max) && !is.null(current_inicio) && (current_max + current_inicio > 10000)) {
+    if (!is.null(current_max) && !is_scalar_na(current_max) &&
+        !is.null(current_inicio) && !is_scalar_na(current_inicio) &&
+        (current_max + current_inicio > 10000)) {
       stop(paste0("En la consulta ", i, ", la suma de 'max' e 'inicio' no debe superar 10,000."))
     }
   }
 
   endpoint <- "calles"
   check_internet()
+  warn_na_in_queries(queries_list, endpoint)
 
   query_batches <- create_query_batches(queries_list, param_name_for_sum = "max")
   if (length(query_batches) == 0 && length(queries_list) > 0) {
@@ -427,6 +488,7 @@ post_calles_bulk <- function(queries_list) {
 #' @param inicio integer Cantidad de resultados a omitir desde el principio.
 #' @param exacto boolean Cuando está presente, se activa el modo de búsqueda por texto exacto. Sólo tiene efecto cuando se usan campos de búsqueda por texto (por ejemplo, nombre).
 #'
+#' @details Los parámetros con valor \code{NA} son omitidos de la consulta enviando una advertencia al usuario.
 #' @export
 #' @rdname get_departamentos
 #'
@@ -456,6 +518,7 @@ get_departamentos <- function(id = NULL, nombre = NULL, provincia = NULL, inters
 #'        para una consulta de departamento individual (e.g., list(nombre = "Rosario"), list(provincia = "02")).
 #'        Parámetros válidos por consulta: id, nombre, provincia, orden, aplanar, campos, max, exacto.
 #' @return Un Data Frame (tibble) con los resultados combinados de todas las consultas.
+#' @details Los parámetros con valor \code{NA} en las consultas se envían como \code{NULL} a la API emitiendo una advertencia al usuario.
 #' @export
 #' @rdname post_departamentos_bulk
 #'
@@ -494,6 +557,7 @@ post_departamentos_bulk <- function(queries_list) {
   }
   endpoint <- "departamentos"
   check_internet()
+  warn_na_in_queries(queries_list, endpoint)
   query_batches <- create_query_batches(queries_list, param_name_for_sum = "max")
   if (length(query_batches) == 0 && length(queries_list) > 0) {
       warning(paste0("No se pudieron crear lotes de consultas para '", endpoint, "', aunque la lista de consultas no estaba vac\u00eda."), call. = FALSE)
@@ -550,6 +614,7 @@ post_departamentos_bulk <- function(queries_list) {
 #' @param inicio integer Cantidad de resultados a omitir desde el principio.
 #' @param exacto boolean Cuando está presente, se activa el modo de búsqueda por texto exacto. Sólo tiene efecto cuando se usan campos de búsqueda por texto (por ejemplo, nombre).
 #'
+#' @details Los parámetros con valor \code{NA} son omitidos de la consulta enviando una advertencia al usuario.
 #' @export
 #' @rdname normalizar_direccion
 #'
@@ -581,6 +646,7 @@ normalizar_direccion <- function(direccion, provincia = NULL, departamento = NUL
 #'        Parámetro requerido por consulta: 'direccion' (e.g., "AV SAN MARTIN 123").
 #'        Otros parámetros válidos: tipo, provincia, departamento, aplanar, campos, max, exacto.
 #' @return Un Data Frame (tibble) con los resultados combinados de todas las normalizaciones.
+#' @details Los parámetros con valor \code{NA} en las consultas se envían como \code{NULL} a la API emitiendo una advertencia al usuario.
 #' @export
 #' @rdname post_direcciones_bulk
 #'
@@ -622,6 +688,7 @@ post_direcciones_bulk <- function(queries_list) {
   }
   endpoint <- "direcciones"
   check_internet()
+  warn_na_in_queries(queries_list, endpoint)
   query_batches <- create_query_batches(queries_list, param_name_for_sum = "max")
   if (length(query_batches) == 0 && length(queries_list) > 0) {
       warning(paste0("No se pudieron crear lotes de consultas para '", endpoint, "', aunque la lista de consultas no estaba vac\u00eda."), call. = FALSE)
@@ -679,6 +746,7 @@ post_direcciones_bulk <- function(queries_list) {
 #' @param inicio integer Cantidad de resultados a omitir desde el principio.
 #' @param exacto boolean Cuando está presente, se activa el modo de búsqueda por texto exacto. Sólo tiene efecto cuando se usan campos de búsqueda por texto (por ejemplo, nombre).
 #'
+#' @details Los parámetros con valor \code{NA} son omitidos de la consulta enviando una advertencia al usuario.
 #' @export
 #' @rdname get_localidades
 #'
@@ -708,6 +776,7 @@ get_localidades <- function(id = NULL, nombre = NULL, provincia = NULL, departam
 #'        para una consulta de localidad individual.
 #'        Parámetros válidos por consulta: id, nombre, provincia, departamento, municipio, orden, aplanar, campos, max, exacto.
 #' @return Un Data Frame (tibble) con los resultados combinados de todas las consultas.
+#' @details Los parámetros con valor \code{NA} en las consultas se envían como \code{NULL} a la API emitiendo una advertencia al usuario.
 #' @export
 #' @rdname post_localidades_bulk
 #'
@@ -746,6 +815,7 @@ post_localidades_bulk <- function(queries_list) {
   }
   endpoint <- "localidades"
   check_internet()
+  warn_na_in_queries(queries_list, endpoint)
   query_batches <- create_query_batches(queries_list, param_name_for_sum = "max")
   if (length(query_batches) == 0 && length(queries_list) > 0) {
       warning(paste0("No se pudieron crear lotes de consultas para '", endpoint, "', aunque la lista de consultas no estaba vac\u00eda."), call. = FALSE)
@@ -802,6 +872,7 @@ post_localidades_bulk <- function(queries_list) {
 #' @param inicio integer Cantidad de resultados a omitir desde el principio.
 #' @param exacto boolean Cuando está presente, se activa el modo de búsqueda por texto exacto. Sólo tiene efecto cuando se usan campos de búsqueda por texto (por ejemplo, nombre).
 #'
+#' @details Los parámetros con valor \code{NA} son omitidos de la consulta enviando una advertencia al usuario.
 #' @export
 #' @rdname get_municipios
 #'
@@ -831,6 +902,7 @@ get_municipios <- function(id = NULL, nombre = NULL, provincia = NULL, departame
 #'        para una consulta de municipio individual.
 #'        Parámetros válidos por consulta: id, nombre, provincia, departamento, orden, aplanar, campos, max, exacto.
 #' @return Un Data Frame (tibble) con los resultados combinados de todas las consultas.
+#' @details Los parámetros con valor \code{NA} en las consultas se envían como \code{NULL} a la API emitiendo una advertencia al usuario.
 #' @export
 #' @rdname post_municipios_bulk
 #'
@@ -869,6 +941,7 @@ post_municipios_bulk <- function(queries_list) {
   }
   endpoint <- "municipios"
   check_internet()
+  warn_na_in_queries(queries_list, endpoint)
   query_batches <- create_query_batches(queries_list, param_name_for_sum = "max")
   if (length(query_batches) == 0 && length(queries_list) > 0) {
       warning(paste0("No se pudieron crear lotes de consultas para '", endpoint, "', aunque la lista de consultas no estaba vac\u00eda."), call. = FALSE)
@@ -923,6 +996,7 @@ post_municipios_bulk <- function(queries_list) {
 #' @param inicio integer Cantidad de resultados a omitir desde el principio.
 #' @param exacto boolean Cuando está presente, se activa el modo de búsqueda por texto exacto. Sólo tiene efecto cuando se usan campos de búsqueda por texto (por ejemplo, nombre).
 #'
+#' @details Los parámetros con valor \code{NA} son omitidos de la consulta enviando una advertencia al usuario.
 #' @export
 #' @rdname get_provincias
 #'
@@ -954,6 +1028,7 @@ get_provincias <- function(id = NULL, nombre = NULL, interseccion = NULL, orden 
 #'        Parámetros válidos por consulta: id, nombre, orden, aplanar, campos, max, exacto.
 #' @return Un Data Frame (tibble) con los resultados combinados de todas las consultas.
 #'         Las respuestas de la API para cada consulta en el lote se apilan.
+#' @details Los parámetros con valor \code{NA} en las consultas se envían como \code{NULL} a la API emitiendo una advertencia al usuario.
 #' @export
 #' @rdname post_provincias_bulk
 #'
@@ -992,6 +1067,7 @@ post_provincias_bulk <- function(queries_list) {
   }
   endpoint <- "provincias"
   check_internet()
+  warn_na_in_queries(queries_list, endpoint)
   query_batches <- create_query_batches(queries_list, param_name_for_sum = "max")
   if (length(query_batches) == 0 && length(queries_list) > 0) {
       warning(paste0("No se pudieron crear lotes de consultas para '", endpoint, "', aunque la lista de consultas no estaba vac\u00eda."), call. = FALSE)
@@ -1041,6 +1117,7 @@ post_provincias_bulk <- function(queries_list) {
 #' @param aplanar boolean Cuando está presente, muestra el resultado JSON con una estructura plana.
 #' @param campos text Campos a incluir en la respuesta separados por comas, sin espacios. Algunos campos siempre serán incluidos, incluso si no se agregaron en la lista. Para incluir campos de sub-entidades, separar los nombres con un punto, por ejemplo: provincia.id.
 #'
+#' @details Los parámetros con valor \code{NA} son omitidos de la consulta enviando una advertencia al usuario.
 #' @export
 #' @rdname get_ubicacion
 #'
@@ -1070,6 +1147,7 @@ get_ubicacion <- function(lat, lon, aplanar = TRUE, campos = NULL){
 #'        'lat' y 'lon' para un punto.
 #'        Otros parámetros válidos por consulta: aplanar, campos.
 #' @return Un Data Frame (tibble) con los resultados combinados de todas las georreferenciaciones.
+#' @details Los parámetros con valor \code{NA} en las consultas se envían como \code{NULL} a la API emitiendo una advertencia al usuario.
 #' @export
 #' @rdname post_ubicacion_bulk
 #'
@@ -1112,6 +1190,7 @@ post_ubicacion_bulk <- function(queries_list) {
 
   endpoint <- "ubicacion"
   check_internet()
+  warn_na_in_queries(queries_list, endpoint)
 
   # 'ubicacion' endpoint does not use 'max', so sum limit is not applicable based on 'max'.
   # Batching will be based on query count only.
@@ -1177,6 +1256,7 @@ post_ubicacion_bulk <- function(queries_list) {
 #' @param inicio integer Cantidad de resultados a omitir desde el principio.
 #' @param exacto boolean Cuando está presente, se activa el modo de búsqueda por texto exacto. Sólo tiene efecto cuando se usan campos de búsqueda por texto (por ejemplo, nombre).
 #'
+#' @details Los parámetros con valor \code{NA} son omitidos de la consulta enviando una advertencia al usuario.
 #' @export
 #' @rdname get_localidades_censales
 #'
@@ -1206,6 +1286,7 @@ get_localidades_censales <- function(id = NULL, nombre = NULL, provincia = NULL,
 #'        para una consulta de localidad censal individual.
 #'        Parámetros válidos por consulta: id, nombre, provincia, departamento, municipio, orden, aplanar, campos, max, exacto.
 #' @return Un Data Frame (tibble) con los resultados combinados de todas las consultas.
+#' @details Los parámetros con valor \code{NA} en las consultas se envían como \code{NULL} a la API emitiendo una advertencia al usuario.
 #' @export
 #' @rdname post_localidades_censales_bulk
 #'
@@ -1245,6 +1326,7 @@ post_localidades_censales_bulk <- function(queries_list) {
 
   endpoint <- "localidades-censales"
   check_internet()
+  warn_na_in_queries(queries_list, endpoint)
 
   query_batches <- create_query_batches(queries_list, param_name_for_sum = "max")
   if (length(query_batches) == 0 && length(queries_list) > 0) {
@@ -1308,6 +1390,7 @@ post_localidades_censales_bulk <- function(queries_list) {
 #' @param inicio integer Cantidad de resultados a omitir desde el principio.
 #' @param exacto boolean Cuando está presente, se activa el modo de búsqueda por texto exacto. Sólo tiene efecto cuando se usan campos de búsqueda por texto (por ejemplo, nombre).
 #'
+#' @details Los parámetros con valor \code{NA} son omitidos de la consulta enviando una advertencia al usuario.
 #' @export
 #' @rdname get_asentamientos
 #'
@@ -1337,6 +1420,7 @@ get_asentamientos <- function(id = NULL, nombre = NULL, provincia = NULL, depart
 #'        para una consulta de asentamiento individual.
 #'        Parámetros válidos por consulta: id, nombre, provincia, departamento, municipio, localidad_censal, orden, aplanar, campos, max, exacto.
 #' @return Un Data Frame (tibble) con los resultados combinados de todas las consultas.
+#' @details Los parámetros con valor \code{NA} en las consultas se envían como \code{NULL} a la API emitiendo una advertencia al usuario.
 #' @export
 #' @rdname post_asentamientos_bulk
 #'
@@ -1376,6 +1460,7 @@ post_asentamientos_bulk <- function(queries_list) {
 
   endpoint <- "asentamientos"
   check_internet()
+  warn_na_in_queries(queries_list, endpoint)
 
   query_batches <- create_query_batches(queries_list, param_name_for_sum = "max")
   if (length(query_batches) == 0 && length(queries_list) > 0) {

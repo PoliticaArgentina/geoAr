@@ -18,6 +18,9 @@ Un Data Frame (tibble) con los resultados combinados de todas las georreferencia
 Permite realizar georreferenciación inversa para múltiples puntos (lat, lon) en una sola llamada POST.
 Realiza la consulta POST al endpoint /ubicacion de georef-ar-api.
 }
+\details{
+Los parámetros con valor \code{NA} en las consultas se envían como \code{NULL} a la API emitiendo una advertencia al usuario.
+}
 \examples{
 \dontrun{
 consultas_ubic <- list(

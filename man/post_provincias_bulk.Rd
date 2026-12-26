@@ -20,6 +20,9 @@ Permite realizar múltiples búsquedas sobre el listado de provincias en una sol
 Realiza la consulta POST al endpoint /provincias de georef-ar-api.
 Si existe GEOREFAR_TOKEN en el Renviron lo usará para hacer la consulta.
 }
+\details{
+Los parámetros con valor \code{NA} en las consultas se envían como \code{NULL} a la API emitiendo una advertencia al usuario.
+}
 \examples{
 \dontrun{
 consultitas <- list(
